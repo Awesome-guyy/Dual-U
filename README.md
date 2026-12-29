@@ -58,6 +58,8 @@ Keep GamePad 2 connected in HOME Menu: leaves the second gamepad connected when 
 With the Debug Log option on, the log also records when either gamepad loses its connection and for how long. The second gamepad is only checked in Mirrored or Seperate mode, not in None.
 
 # Known Issues
+• With two gamepads connected, changing the Quick Start Menu setting fails and disconnects both gamepads for about 13 seconds. The same drop happens about 10 seconds after returning to the Wii U Menu, probably for the same reason. To turn Quick Start off, disable this plugin and restart the console first.
+
 • Blocks the Aroma Plugin Menu opening on the home menu but not in games due to memory use.
 # Photos:
 

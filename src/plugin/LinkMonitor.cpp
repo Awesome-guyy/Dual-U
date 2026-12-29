@@ -41,7 +41,7 @@ struct Event {
     EventType type;
     uint8_t pad;
     const char *name;     // calls only
-    uint32_t values[2];   // call: first arguments; return: result
+    uint32_t values[2];   // call: first arguments; return: result, duration in ms
     uint8_t battery;
     int32_t error;
     int64_t downMs;       // up events; -1 if never seen before
@@ -176,8 +176,8 @@ void LinkMonitor::noteCall(const char *name, uint32_t arg0, uint32_t arg1) {
     queueCallEvent(EVENT_CALL, name, arg0, arg1);
 }
 
-void LinkMonitor::noteReturn(const char *name, uint32_t result) {
-    queueCallEvent(EVENT_RETURN, name, result, 0);
+void LinkMonitor::noteReturn(const char *name, uint32_t result, uint32_t durationMs) {
+    queueCallEvent(EVENT_RETURN, name, result, durationMs);
 }
 
 // Don't ask the system anything about the GamePads here: while a link is down,
@@ -226,10 +226,11 @@ void LinkMonitor::flush() {
                                 static_cast<unsigned>(event.values[1]));
                 break;
             case EVENT_RETURN:
-                DebugLog::write("@%llu.%03llu   %s returned 0x%X",
+                DebugLog::write("@%llu.%03llu   %s returned 0x%X after %u ms",
                                 sec, frac,
                                 event.name,
-                                static_cast<unsigned>(event.values[0]));
+                                static_cast<unsigned>(event.values[0]),
+                                static_cast<unsigned>(event.values[1]));
                 break;
         }
         if (lost > 0) {

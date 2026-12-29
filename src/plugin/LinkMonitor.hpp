@@ -23,7 +23,7 @@ void noteGamePad2VideoCopy();
 
 // Queue "call started" / "call returned" entries. `name` must be a literal.
 void noteCall(const char *name, uint32_t arg0, uint32_t arg1);
-void noteReturn(const char *name, uint32_t result);
+void noteReturn(const char *name, uint32_t result, uint32_t durationMs);
 
 void flush();
 // Logs and resets the number of drops since the last call.
