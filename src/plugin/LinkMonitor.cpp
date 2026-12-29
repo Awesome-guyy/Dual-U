@@ -10,6 +10,9 @@ constexpr uint32_t kQueueSize = 32;
 // "No new sample" is normal between samples; this long without any is not.
 constexpr int64_t kStallMs = 250;
 constexpr int64_t kProbeIntervalMs = 100;
+// Longer than a stall, so a short hiccup doesn't change the video pacing.
+constexpr int64_t kAbsentMs = 1000;
+constexpr int64_t kStateValidMs = 2000;
 
 enum LinkState : uint8_t {
     LINK_UNKNOWN,
@@ -51,6 +54,9 @@ int64_t elapsedMs(OSTime from, OSTime to) {
 
 // Call with sLock held.
 void queueEvent(uint32_t pad, bool up, int32_t error, OSTime now) {
+    if (!DebugLog::isEnabled()) {
+        return;
+    }
     if (sQueued >= kQueueSize) {
         sLost++;
         return;
@@ -70,7 +76,7 @@ void queueEvent(uint32_t pad, bool up, int32_t error, OSTime now) {
 
 void LinkMonitor::onRead(VPADChan chan, const VPADStatus *status, int32_t readCount, VPADReadError error) {
     const auto index = static_cast<uint32_t>(chan);
-    if (!DebugLog::isEnabled() || index >= kNumPads) {
+    if (index >= kNumPads) {
         return;
     }
     const OSTime now = OSGetSystemTime();
@@ -106,11 +112,20 @@ void LinkMonitor::onRead(VPADChan chan, const VPADStatus *status, int32_t readCo
 }
 
 bool LinkMonitor::needsGamePad2Read() {
-    if (!DebugLog::isEnabled()) {
-        return false;
-    }
+    OSUninterruptibleSpinLock_Acquire(&sLock);
     const OSTime last = sPads[1].lastRead;
+    OSUninterruptibleSpinLock_Release(&sLock);
     return last == 0 || elapsedMs(last, OSGetSystemTime()) >= kProbeIntervalMs;
+}
+
+bool LinkMonitor::isGamePad2Absent() {
+    const OSTime now = OSGetSystemTime();
+    OSUninterruptibleSpinLock_Acquire(&sLock);
+    const OSTime last = sPads[1].lastRead;
+    const OSTime failingSince = sPads[1].failingSince;
+    OSUninterruptibleSpinLock_Release(&sLock);
+    return last != 0 && elapsedMs(last, now) < kStateValidMs &&
+           failingSince != 0 && elapsedMs(failingSince, now) >= kAbsentMs;
 }
 
 void LinkMonitor::noteGamePadCountSet() {

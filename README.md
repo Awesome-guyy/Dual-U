@@ -49,7 +49,7 @@ Gamepad Video rate selection in the config menu allows you to set the FPS of the
 
 The video rate also has these options:
 
-• Auto (30 FPS max): Nintendo stated that each gamepad runs at up to 30 FPS when two are connected, so this skips the extra copies in 60 FPS games and leaves 30 FPS games alone. When both gamepads are set to Auto, their copies are spread over alternating frames. Set both to Auto for the biggest benefit.
+• Auto (30 FPS max): Nintendo stated that each gamepad runs at up to 30 FPS when two are connected, so this skips the extra copies in 60 FPS games and leaves 30 FPS games alone. When both gamepads are set to Auto, their copies are spread over alternating frames. Set both to Auto for the biggest benefit. While the second gamepad isn't connected, Auto gives the first one every frame again. (In None mode the plugin can only tell if something else is reading the second gamepad.)
 
 • Minimal (every 60th frame): almost no video cost while keeping the video link up. Worth trying on the second gamepad if "Performance Mode" disconnects it.
 

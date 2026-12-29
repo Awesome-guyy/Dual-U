@@ -842,13 +842,17 @@ uint32_t GetVideoRateDivisor(uint32_t rate) {
 // was long enough that no deferral happens.
 //
 // dualVideoActive is false when DRC1 isn't being sent video; DRC0 then has
-// no 30 FPS limit, so Auto doesn't throttle it.
-void DecideDrcCopies(bool dualVideoActive, bool &copyDrc0, bool &copyDrc1) {
-    const bool drc0Auto = (sDrc0VideoRate == DRC1_VIDEO_RATE_AUTO) && dualVideoActive;
-    const bool drc1Auto = (sDrc1VideoRate == DRC1_VIDEO_RATE_AUTO) && dualVideoActive;
+// no 30 FPS limit, so Auto doesn't throttle it. The same goes while GamePad 2
+// isn't connected (gamePad2Absent); DRC1 then only gets an occasional image,
+// so that it has something recent to show as soon as it connects.
+void DecideDrcCopies(bool dualVideoActive, bool gamePad2Absent, bool &copyDrc0, bool &copyDrc1) {
+    const bool sharing = dualVideoActive && !gamePad2Absent;
+    const bool drc0Auto = (sDrc0VideoRate == DRC1_VIDEO_RATE_AUTO) && sharing;
+    const bool drc1Auto = (sDrc1VideoRate == DRC1_VIDEO_RATE_AUTO) && sharing;
+    const uint32_t drc1Rate = gamePad2Absent ? static_cast<uint32_t>(DRC1_VIDEO_RATE_MINIMAL) : sDrc1VideoRate;
 
     copyDrc0 = (++sDrc0VideoFrameCounter % GetVideoRateDivisor(sDrc0VideoRate)) == 0;
-    copyDrc1 = dualVideoActive && (++sDrc1VideoFrameCounter % GetVideoRateDivisor(sDrc1VideoRate)) == 0;
+    copyDrc1 = dualVideoActive && (++sDrc1VideoFrameCounter % GetVideoRateDivisor(drc1Rate)) == 0;
     if (!drc0Auto && !drc1Auto) {
         return;
     }
@@ -889,7 +893,10 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, const GX2ColorBuffer *colorB
     bool copyDrc0 = true;
     bool copyDrc1 = false;
     if (isDrc0Target && sPluginEnabled && sExperimentalPatchEnabled) {
-        DecideDrcCopies(!sPerformanceModeEnabled && sDrcBufferIsDoubleSized, copyDrc0, copyDrc1);
+        DecideDrcCopies(!sPerformanceModeEnabled && sDrcBufferIsDoubleSized,
+                        LinkMonitor::isGamePad2Absent(),
+                        copyDrc0,
+                        copyDrc1);
     }
     if (isDrc0Target) {
         LinkMonitor::flush();
@@ -1003,8 +1010,8 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         if (sPluginEnabled) {
             CheckControllerModeToggleCombo(buffers, readCount, sControllerModeToggleComboLatched);
             CheckVideoFeedToggleCombo(buffers, readCount, sVideoFeedToggleComboLatched);
-            // Some setting combinations never read GamePad 2; the debug log
-            // still wants to know whether it is connected.
+            // Some setting combinations never read GamePad 2, but the video
+            // pacing needs to know whether it is connected.
             if (IsGamePad2InputHandled() && LinkMonitor::needsGamePad2Read()) {
                 FetchDrc1Vpad(nullptr);
             }
