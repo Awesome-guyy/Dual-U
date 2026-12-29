@@ -6,7 +6,7 @@
 
 namespace {
 constexpr uint32_t kNumPads = 2;
-constexpr uint32_t kQueueSize = 32;
+constexpr uint32_t kQueueSize = 64;
 // "No new sample" is normal between samples; this long without any is not.
 constexpr int64_t kStallMs = 250;
 constexpr int64_t kProbeIntervalMs = 100;
@@ -29,10 +29,19 @@ struct Pad {
     OSTime downSince;
 };
 
+enum EventType : uint8_t {
+    EVENT_LINK_UP,
+    EVENT_LINK_DOWN,
+    EVENT_CALL,
+    EVENT_RETURN,
+};
+
 struct Event {
     OSTime time;
+    EventType type;
     uint8_t pad;
-    bool up;
+    const char *name;     // calls only
+    uint32_t values[2];   // call: first arguments; return: result
     uint8_t battery;
     int32_t error;
     int64_t downMs;       // up events; -1 if never seen before
@@ -43,6 +52,7 @@ struct Event {
 OSSpinLock sLock = {};
 Pad sPads[kNumPads] = {};
 Event sQueue[kQueueSize];
+uint32_t sQueueStart = 0;
 volatile uint32_t sQueued = 0;
 uint32_t sLost = 0;
 OSTime sLastCountSet = 0;
@@ -52,25 +62,49 @@ int64_t elapsedMs(OSTime from, OSTime to) {
     return from == 0 ? -1 : static_cast<int64_t>(OSTicksToMilliseconds(to - from));
 }
 
+// Call with sLock held. Returns the entry to fill in, or nullptr if full.
+Event *newEvent(EventType type, OSTime now) {
+    if (sQueued >= kQueueSize) {
+        sLost++;
+        return nullptr;
+    }
+    Event &event = sQueue[(sQueueStart + sQueued) % kQueueSize];
+    event = {};
+    event.time = now;
+    event.type = type;
+    sQueued = sQueued + 1;
+    return &event;
+}
+
 // Call with sLock held.
-void queueEvent(uint32_t pad, bool up, int32_t error, OSTime now) {
+void queueLinkEvent(uint32_t pad, bool up, int32_t error, OSTime now) {
     if (!DebugLog::isEnabled()) {
         return;
     }
-    if (sQueued >= kQueueSize) {
-        sLost++;
+    Event *event = newEvent(up ? EVENT_LINK_UP : EVENT_LINK_DOWN, now);
+    if (event == nullptr) {
         return;
     }
-    Event &event = sQueue[sQueued];
-    event.time = now;
-    event.pad = static_cast<uint8_t>(pad);
-    event.up = up;
-    event.battery = sPads[pad].battery;
-    event.error = error;
-    event.downMs = elapsedMs(sPads[pad].downSince, now);
-    event.sinceSetMs = elapsedMs(sLastCountSet, now);
-    event.sinceVideoMs = elapsedMs(sLastVideoCopy, now);
-    sQueued = sQueued + 1;
+    event->pad = static_cast<uint8_t>(pad);
+    event->battery = sPads[pad].battery;
+    event->error = error;
+    event->downMs = elapsedMs(sPads[pad].downSince, now);
+    event->sinceSetMs = elapsedMs(sLastCountSet, now);
+    event->sinceVideoMs = elapsedMs(sLastVideoCopy, now);
+}
+
+void queueCallEvent(EventType type, const char *name, uint32_t value0, uint32_t value1) {
+    if (!DebugLog::isEnabled()) {
+        return;
+    }
+    const OSTime now = OSGetSystemTime();
+    OSUninterruptibleSpinLock_Acquire(&sLock);
+    if (Event *event = newEvent(type, now)) {
+        event->name = name;
+        event->values[0] = value0;
+        event->values[1] = value1;
+    }
+    OSUninterruptibleSpinLock_Release(&sLock);
 }
 } // namespace
 
@@ -90,7 +124,7 @@ void LinkMonitor::onRead(VPADChan chan, const VPADStatus *status, int32_t readCo
             pad.battery = status->battery;
         }
         if (pad.state != LINK_UP) {
-            queueEvent(index, true, error, now);
+            queueLinkEvent(index, true, error, now);
             pad.state = LINK_UP;
             pad.downSince = 0;
         }
@@ -104,7 +138,7 @@ void LinkMonitor::onRead(VPADChan chan, const VPADStatus *status, int32_t readCo
                 pad.drops++;
             }
             pad.downSince = pad.failingSince;
-            queueEvent(index, false, error, now);
+            queueLinkEvent(index, false, error, now);
             pad.state = LINK_DOWN;
         }
     }
@@ -138,46 +172,70 @@ void LinkMonitor::noteGamePad2VideoCopy() {
     }
 }
 
-void LinkMonitor::flush() {
-    if (sQueued == 0) {
-        return;
-    }
-    Event events[kQueueSize];
-    OSUninterruptibleSpinLock_Acquire(&sLock);
-    const uint32_t count = sQueued;
-    for (uint32_t i = 0; i < count; i++) {
-        events[i] = sQueue[i];
-    }
-    const uint32_t lost = sLost;
-    sQueued = 0;
-    sLost = 0;
-    OSUninterruptibleSpinLock_Release(&sLock);
+void LinkMonitor::noteCall(const char *name, uint32_t arg0, uint32_t arg1) {
+    queueCallEvent(EVENT_CALL, name, arg0, arg1);
+}
 
-    for (uint32_t i = 0; i < count; i++) {
-        const Event &event = events[i];
-        const auto age = static_cast<long long>(elapsedMs(event.time, OSGetSystemTime()));
-        if (event.up) {
-            DebugLog::write("GamePad %u CONNECTED (%lld ms ago) after %lld ms down, battery=%u",
-                            event.pad + 1u,
-                            age,
-                            static_cast<long long>(event.downMs),
-                            static_cast<unsigned>(event.battery));
-        } else {
-            DebugLog::write("GamePad %u LOST (%lld ms ago) error=%d, %lld ms after count set, %lld ms after pad 2 video, battery=%u",
-                            event.pad + 1u,
-                            age,
-                            static_cast<int>(event.error),
-                            static_cast<long long>(event.sinceSetMs),
-                            static_cast<long long>(event.sinceVideoMs),
-                            static_cast<unsigned>(event.battery));
+void LinkMonitor::noteReturn(const char *name, uint32_t result) {
+    queueCallEvent(EVENT_RETURN, name, result, 0);
+}
+
+// Don't ask the system anything about the GamePads here: while a link is down,
+// even CCRCDCGetMultiDrc was seen blocking for 3 to 6 seconds, and this runs on
+// the thread that draws.
+void LinkMonitor::flush() {
+    while (sQueued != 0) {
+        OSUninterruptibleSpinLock_Acquire(&sLock);
+        if (sQueued == 0) {
+            OSUninterruptibleSpinLock_Release(&sLock);
+            return;
+        }
+        const Event event = sQueue[sQueueStart];
+        sQueueStart = (sQueueStart + 1) % kQueueSize;
+        sQueued = sQueued - 1;
+        const uint32_t lost = sLost;
+        sLost = 0;
+        OSUninterruptibleSpinLock_Release(&sLock);
+
+        // Entries are written late, so show when each one really happened.
+        const auto ms = static_cast<unsigned long long>(OSTicksToMilliseconds(event.time));
+        const unsigned long long sec = ms / 1000;
+        const unsigned long long frac = ms % 1000;
+        switch (event.type) {
+            case EVENT_LINK_UP:
+                DebugLog::write("@%llu.%03llu GamePad %u CONNECTED after %lld ms down, battery=%u",
+                                sec, frac,
+                                event.pad + 1u,
+                                static_cast<long long>(event.downMs),
+                                static_cast<unsigned>(event.battery));
+                break;
+            case EVENT_LINK_DOWN:
+                DebugLog::write("@%llu.%03llu GamePad %u LOST error=%d, %lld ms after count set, %lld ms after pad 2 video, battery=%u",
+                                sec, frac,
+                                event.pad + 1u,
+                                static_cast<int>(event.error),
+                                static_cast<long long>(event.sinceSetMs),
+                                static_cast<long long>(event.sinceVideoMs),
+                                static_cast<unsigned>(event.battery));
+                break;
+            case EVENT_CALL:
+                DebugLog::write("@%llu.%03llu call %s(0x%X, 0x%X)",
+                                sec, frac,
+                                event.name,
+                                static_cast<unsigned>(event.values[0]),
+                                static_cast<unsigned>(event.values[1]));
+                break;
+            case EVENT_RETURN:
+                DebugLog::write("@%llu.%03llu   %s returned 0x%X",
+                                sec, frac,
+                                event.name,
+                                static_cast<unsigned>(event.values[0]));
+                break;
+        }
+        if (lost > 0) {
+            DebugLog::write("(%u entries were dropped, too many at once)", static_cast<unsigned>(lost));
         }
     }
-    if (lost > 0) {
-        DebugLog::write("(%u more connection events not logged)", static_cast<unsigned>(lost));
-    }
-    // Don't ask the system anything about the GamePads here: while a link is
-    // down, even CCRCDCGetMultiDrc was seen blocking for 3 to 6 seconds, and
-    // this runs on the thread that draws.
 }
 
 void LinkMonitor::writeSummary(bool gamePad2Checked) {
