@@ -71,7 +71,7 @@ enum Drc1VideoRate : uint32_t {
     DRC1_VIDEO_RATE_FULL = 0,
     DRC1_VIDEO_RATE_HALF = 1,
     DRC1_VIDEO_RATE_THIRD = 2,
-    // Time-based rather than counter-based: see DecideDrcCopies().
+    // Every 2nd frame, or every frame in 30 FPS games: see DecideDrcCopies().
     DRC1_VIDEO_RATE_AUTO = 3,
     DRC1_VIDEO_RATE_MINIMAL = 4,
     DRC1_VIDEO_RATE_LAST = DRC1_VIDEO_RATE_MINIMAL,
@@ -191,12 +191,8 @@ uint32_t sDrcFrames = 0;
 uint32_t sDrc0Copies = 0;
 GX2ColorBuffer sCachedTvColorBuffer = {};
 bool sHasCachedTvColorBuffer = false;
-uint32_t sDrc0VideoFrameCounter = 0;
-uint32_t sDrc1VideoFrameCounter = 0;
+uint32_t sDrcVideoFrameCounter = 0;
 // Only used by DRC1_VIDEO_RATE_AUTO.
-OSTime sLastDrcFrameTime = 0;
-OSTime sLastDrc0CopyTime = 0;
-OSTime sLastDrc1CopyTime = 0;
 uint32_t sVPADHookCalls = 0;
 uint32_t sVPADMergedCalls = 0;
 uint32_t sVPADDrc1ReadAttempts = 0;
@@ -831,51 +827,37 @@ uint32_t GetVideoRateDivisor(uint32_t rate) {
 
 // Decides which GamePads get a fresh image for the current GamePad frame.
 //
-// "Auto": Nintendo stated that with two GamePads connected each one runs at
-// 30 FPS at most, so in a 60 FPS game every other copy is wasted GPU time.
-// Dropping a fixed fraction of frames would needlessly cut 30 FPS games to
-// 15, so go by elapsed time instead: 25ms sits halfway between one and two
-// 60Hz frames, which halves 60 FPS games and leaves 30 FPS games untouched.
-// If both GamePads are due in the same short frame, DRC1 waits for the next
-// one, so the two copies land on alternating frames instead of piling onto
-// one. That can't starve DRC1: next time either DRC0 isn't due, or the frame
-// was long enough that no deferral happens.
+// "Auto": with the console in two-GamePad mode each GamePad runs at 30 FPS at
+// most, connected or not. Sending one GamePad an image on two 60 FPS frames in a
+// row makes the whole game wait: measured on hardware, that ran at about 29 FPS
+// where sending every other frame ran at about 50. So in 60 FPS applications each
+// GamePad gets every other frame, on alternating frames. Applications that ask
+// for two or more vsyncs per frame are at 30 FPS or less, and get every frame.
 //
-// dualVideoActive is false when DRC1 isn't being sent video; DRC0 then has
-// no 30 FPS limit, so Auto doesn't throttle it. The same goes while GamePad 2
-// isn't connected (gamePad2Absent); DRC1 then only gets an occasional image,
-// so that it has something recent to show as soon as it connects.
+// Don't go by how long frames take instead: once a slow moment made frames
+// longer, copying on each of them kept them long, and it never recovered.
+//
+// dualVideoActive is false when DRC1 isn't being sent video; Auto then doesn't
+// throttle DRC0. While GamePad 2 isn't connected (gamePad2Absent), DRC1 only gets
+// an occasional image, so that it has something recent to show when it connects.
 void DecideDrcCopies(bool dualVideoActive, bool gamePad2Absent, bool &copyDrc0, bool &copyDrc1) {
-    const bool sharing = dualVideoActive && !gamePad2Absent;
-    const bool drc0Auto = (sDrc0VideoRate == DRC1_VIDEO_RATE_AUTO) && sharing;
-    const bool drc1Auto = (sDrc1VideoRate == DRC1_VIDEO_RATE_AUTO) && sharing;
-    const uint32_t drc1Rate = gamePad2Absent ? static_cast<uint32_t>(DRC1_VIDEO_RATE_MINIMAL) : sDrc1VideoRate;
+    const uint32_t frame = ++sDrcVideoFrameCounter;
+    const bool everyFrame = GX2GetSwapInterval() >= 2;
 
-    copyDrc0 = (++sDrc0VideoFrameCounter % GetVideoRateDivisor(sDrc0VideoRate)) == 0;
-    copyDrc1 = dualVideoActive && (++sDrc1VideoFrameCounter % GetVideoRateDivisor(drc1Rate)) == 0;
-    if (!drc0Auto && !drc1Auto) {
-        return;
+    if (sDrc0VideoRate == DRC1_VIDEO_RATE_AUTO) {
+        copyDrc0 = !dualVideoActive || everyFrame || frame % 2 == 0;
+    } else {
+        copyDrc0 = frame % GetVideoRateDivisor(sDrc0VideoRate) == 0;
     }
 
-    const OSTime now = OSGetSystemTime();
-    const OSTime minInterval = static_cast<OSTime>(OSMillisecondsToTicks(25));
-    const bool shortFrame = (now - sLastDrcFrameTime) < minInterval;
-    sLastDrcFrameTime = now;
-
-    if (drc0Auto) {
-        copyDrc0 = (now - sLastDrc0CopyTime) >= minInterval;
-    }
-    if (drc1Auto) {
-        copyDrc1 = (now - sLastDrc1CopyTime) >= minInterval;
-        if (copyDrc1 && copyDrc0 && drc0Auto && shortFrame) {
-            copyDrc1 = false;
-        }
-    }
-    if (copyDrc0) {
-        sLastDrc0CopyTime = now;
-    }
-    if (copyDrc1) {
-        sLastDrc1CopyTime = now;
+    if (!dualVideoActive) {
+        copyDrc1 = false;
+    } else if (gamePad2Absent) {
+        copyDrc1 = frame % GetVideoRateDivisor(DRC1_VIDEO_RATE_MINIMAL) == 1;
+    } else if (sDrc1VideoRate == DRC1_VIDEO_RATE_AUTO) {
+        copyDrc1 = everyFrame || frame % 2 == 1;
+    } else {
+        copyDrc1 = frame % GetVideoRateDivisor(sDrc1VideoRate) == 0;
     }
 }
 
@@ -1887,10 +1869,11 @@ ON_ACQUIRED_FOREGROUND() {
 ON_RELEASE_FOREGROUND() {
     // Foreground-only memory (MEM1), where the TV buffer may live, is lost.
     sHasCachedTvColorBuffer = false;
-    DebugLog::write("Foreground released: %u GamePad frames, copied %u to first, %u to second",
+    DebugLog::write("Foreground released: %u GamePad frames, copied %u to first, %u to second, swap interval %u",
                     static_cast<unsigned>(sDrcFrames),
                     static_cast<unsigned>(sDrc0Copies),
-                    static_cast<unsigned>(sGX2CopyToDrc1Calls));
+                    static_cast<unsigned>(sGX2CopyToDrc1Calls),
+                    static_cast<unsigned>(GX2GetSwapInterval()));
     LinkMonitor::writeSummary(IsGamePad2InputHandled());
     SaveSettingsToStorage();
     if (!sPluginEnabled || !sKeepConnected) {
