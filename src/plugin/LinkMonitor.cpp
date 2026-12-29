@@ -3,7 +3,6 @@
 
 #include <coreinit/spinlock.h>
 #include <coreinit/time.h>
-#include <nsysccr/cdc.h>
 
 namespace {
 constexpr uint32_t kNumPads = 2;
@@ -139,7 +138,6 @@ void LinkMonitor::flush() {
     sLost = 0;
     OSUninterruptibleSpinLock_Release(&sLock);
 
-    bool anyDown = false;
     for (uint32_t i = 0; i < count; i++) {
         const Event &event = events[i];
         const auto age = static_cast<long long>(elapsedMs(event.time, OSGetSystemTime()));
@@ -150,7 +148,6 @@ void LinkMonitor::flush() {
                             static_cast<long long>(event.downMs),
                             static_cast<unsigned>(event.battery));
         } else {
-            anyDown = true;
             DebugLog::write("GamePad %u LOST (%lld ms ago) error=%d, %lld ms after count set, %lld ms after pad 2 video, battery=%u",
                             event.pad + 1u,
                             age,
@@ -163,15 +160,12 @@ void LinkMonitor::flush() {
     if (lost > 0) {
         DebugLog::write("(%u more connection events not logged)", static_cast<unsigned>(lost));
     }
-    if (anyDown) {
-        // 1 here means something other than this plugin went back to one GamePad.
-        uint8_t allowed = 0;
-        const int32_t result = CCRCDCGetMultiDrc(&allowed);
-        DebugLog::write("GamePads allowed now: %u (result %d)", static_cast<unsigned>(allowed), static_cast<int>(result));
-    }
+    // Don't ask the system anything about the GamePads here: while a link is
+    // down, even CCRCDCGetMultiDrc was seen blocking for 3 to 6 seconds, and
+    // this runs on the thread that draws.
 }
 
-void LinkMonitor::writeSummary() {
+void LinkMonitor::writeSummary(bool gamePad2Checked) {
     flush();
     OSUninterruptibleSpinLock_Acquire(&sLock);
     const uint32_t drops0 = sPads[0].drops;
@@ -179,6 +173,11 @@ void LinkMonitor::writeSummary() {
     sPads[0].drops = 0;
     sPads[1].drops = 0;
     OSUninterruptibleSpinLock_Release(&sLock);
+    if (!gamePad2Checked) {
+        DebugLog::write("Connection drops: GamePad 1: %u, GamePad 2: not checked (Controller Mode is None)",
+                        static_cast<unsigned>(drops0));
+        return;
+    }
     DebugLog::write("Connection drops: GamePad 1: %u, GamePad 2: %u",
                     static_cast<unsigned>(drops0),
                     static_cast<unsigned>(drops1));

@@ -55,7 +55,7 @@ The video rate also has these options:
 
 Keep GamePad 2 connected in HOME Menu: leaves the second gamepad connected when you press HOME or switch between games. If the HOME Menu misbehaves, turn it off.
 
-With the Debug Log option on, the log also records when either gamepad loses its connection and for how long.
+With the Debug Log option on, the log also records when either gamepad loses its connection and for how long. The second gamepad is only checked in Mirrored or Seperate mode, not in None.
 
 # Known Issues
 • Blocks the Aroma Plugin Menu opening on the home menu but not in games due to memory use.

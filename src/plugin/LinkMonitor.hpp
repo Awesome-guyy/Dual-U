@@ -21,5 +21,5 @@ void noteGamePad2VideoCopy();
 
 void flush();
 // Logs and resets the number of drops since the last call.
-void writeSummary();
+void writeSummary(bool gamePad2Checked);
 } // namespace LinkMonitor

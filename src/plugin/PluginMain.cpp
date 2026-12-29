@@ -1854,7 +1854,7 @@ ON_RELEASE_FOREGROUND() {
                     static_cast<unsigned>(sDrcFrames),
                     static_cast<unsigned>(sDrc0Copies),
                     static_cast<unsigned>(sGX2CopyToDrc1Calls));
-    LinkMonitor::writeSummary();
+    LinkMonitor::writeSummary(IsGamePad2InputHandled());
     SaveSettingsToStorage();
     if (!sPluginEnabled || !sKeepConnected) {
         ApplyDualDrcMode(false);
