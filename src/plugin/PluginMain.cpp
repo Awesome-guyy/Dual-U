@@ -1303,6 +1303,36 @@ WUPS_MUST_REPLACE_FOR_PROCESS(WPADGetBatteryLevel,
                               WPADGetBatteryLevel,
                               WUPS_FP_TARGET_PROCESS_GAME_AND_MENU);
 
+// Writes a setting to a GamePad's own memory. With two GamePads connected,
+// writing the Quick Start ("Caffeine") enable flag stalls for 13 seconds, drops
+// both GamePads and then fails. The Wii U Menu does that about 10 seconds after
+// it starts. Fail right away instead: the caller sees the result it would have
+// got anyway, and nothing is written either way.
+DECL_FUNCTION(int32_t, CCRCDCPerSetUicConfig, CCRCDCDestination dest, CCRCDCUicConfig *config) {
+    constexpr int32_t kErrorSeenOnHardware = static_cast<int32_t>(0xFFE3000D);
+    const uint32_t id = config != nullptr ? config->configId : 0xFF;
+    const bool isQuickStart = id >= CCR_CDC_UIC_CONFIG_ID_CAFFEINE_ENABLE_FLAG &&
+                              id <= CCR_CDC_UIC_CONFIG_ID_CAFFEINE_NOTIFICATION_READ_COUNT;
+    // With GamePad 2 absent the write works. If its state is unknown, assume
+    // that it's there.
+    if (sPluginEnabled && isQuickStart && !LinkMonitor::isGamePad2Absent()) {
+        LinkMonitor::noteCall("CCRCDCPerSetUicConfig BLOCKED", dest, id);
+        return kErrorSeenOnHardware;
+    }
+    LinkMonitor::noteCall("CCRCDCPerSetUicConfig", dest, id);
+    const OSTime start = OSGetSystemTime();
+    const int32_t result = real_CCRCDCPerSetUicConfig(dest, config);
+    LinkMonitor::noteReturn("CCRCDCPerSetUicConfig",
+                            static_cast<uint32_t>(result),
+                            static_cast<uint32_t>(OSTicksToMilliseconds(OSGetSystemTime() - start)));
+    return result;
+}
+
+WUPS_MUST_REPLACE_FOR_PROCESS(CCRCDCPerSetUicConfig,
+                              WUPS_LOADER_LIBRARY_NSYSCCR,
+                              CCRCDCPerSetUicConfig,
+                              WUPS_FP_TARGET_PROCESS_GAME_AND_MENU);
+
 DECL_FUNCTION(int32_t, VPADControlMotor, VPADChan chan, uint8_t *pattern, uint8_t length) {
     int32_t result = real_VPADControlMotor(chan, pattern, length);
 

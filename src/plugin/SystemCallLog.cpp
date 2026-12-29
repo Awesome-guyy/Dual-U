@@ -6,7 +6,8 @@
 // integer and pointer arguments, which the PowerPC ABI passes in up to eight
 // registers, so forwarding eight integers forwards whatever was passed.
 //
-// Firmware update functions are deliberately left alone.
+// Firmware update functions are deliberately left alone. CCRCDCPerSetUicConfig
+// is hooked in PluginMain.cpp.
 
 #include "LinkMonitor.hpp"
 
@@ -108,7 +109,6 @@ LOG_SYSTEM_CALL(WUPS_LOADER_LIBRARY_NSYSCCR, CCRCDCSysSetVideoEncodingRate);
 LOG_SYSTEM_CALL(WUPS_LOADER_LIBRARY_NSYSCCR, CCRCDCSetWowlSettings);
 LOG_SYSTEM_CALL(WUPS_LOADER_LIBRARY_NSYSCCR, CCRCDCSetWlanSettings);
 LOG_SYSTEM_CALL(WUPS_LOADER_LIBRARY_NSYSCCR, CCRCDCSetWlanSettingsRuntime);
-LOG_SYSTEM_CALL(WUPS_LOADER_LIBRARY_NSYSCCR, CCRCDCPerSetUicConfig);
 LOG_SYSTEM_CALL(WUPS_LOADER_LIBRARY_NSYSCCR, CCRCDCPerClearCaffeineSettings);
 LOG_SYSTEM_CALL(WUPS_LOADER_LIBRARY_NSYSCCR, CCRCDCSetEepromSettings);
 LOG_SYSTEM_CALL(WUPS_LOADER_LIBRARY_NSYSCCR, CCRCDCSetup);
