@@ -36,12 +36,22 @@ To pair, first go into the pairing options menu by going into the Aroma Plugin M
 
 To turn the plugin on, go into the Dual U plugin in the Aroma Plugin Menu and set Plugin Enabled to On. Then restart the console.
 
+Once the console or game has started, turn on the second gamepad with its POWER button.
+
+If something freezes or crashes, turn on the Debug Log option and make it happen again. The plugin then writes what it was doing to `wiiu/dual_u.log` on the SD card. Attach that file when reporting a problem. The option is off by default.
+
 The "Performance Mode" toggle causes the second gamepad to disconnect under normal use. To fix this, keep the 
 second gamepad in the Quick Start menu which somehow controls the Wii U.
 
 If using Vanilla by MattKC on the second gamepad, make sure to pair it as the primary gamepad (by using the inbuilt pairing menu). You can do this by pressing the SYNC buttom twice.
 
 Gamepad Video rate selection in the config menu allows you to set the FPS of the video received by the second and first gamepad. This can add more performance and speed up games at the cost of a laggier display on the Wii U gamepad. Overclocking is necessary for games to run at full speed and have good framerate on the gamepads.
+
+The video rate also has these options:
+
+• Auto (30 FPS max): Nintendo stated that each gamepad runs at up to 30 FPS when two are connected, so this skips the extra copies in 60 FPS games and leaves 30 FPS games alone. When both gamepads are set to Auto, their copies are spread over alternating frames. Set both to Auto for the biggest benefit.
+
+• Minimal (every 60th frame): almost no video cost while keeping the video link up. Worth trying on the second gamepad if "Performance Mode" disconnects it.
 
 # Known Issues
 • Blocks the Aroma Plugin Menu opening on the home menu but not in games due to memory use.
