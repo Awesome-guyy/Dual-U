@@ -23,7 +23,7 @@
 WUPS_PLUGIN_NAME("Dual U");
 WUPS_PLUGIN_DESCRIPTION("Pair and use a second Wii U gamepad");
 WUPS_PLUGIN_VERSION("v1.0");
-WUPS_PLUGIN_AUTHOR("tech-will");
+WUPS_PLUGIN_AUTHOR("tech-will, awesome");
 WUPS_PLUGIN_LICENSE("MIT");
 
 WUPS_USE_WUT_DEVOPTAB();
@@ -33,6 +33,10 @@ namespace {
 enum ControllerMode : uint32_t {
     CONTROLLER_MODE_MIRRORED = 0,
     CONTROLLER_MODE_SEPARATE_PRO = 1,
+    // Leaves the second GamePad's input entirely to the game or to another
+    // plugin: nothing is read from or sent to VPAD_CHAN_1 here, because a
+    // read can use up samples the other reader needs.
+    CONTROLLER_MODE_NONE = 2,
 };
 
 enum VideoFeedMode : uint32_t {
@@ -121,6 +125,7 @@ uint32_t sSyntheticControllerChannel = kDefaultControllerMappingChannel;
 ConfigItemMultipleValuesPair sControllerModeValues[] = {
         {CONTROLLER_MODE_MIRRORED, "Mirrored"},
     {CONTROLLER_MODE_SEPARATE_PRO, "Seperate"},
+    {CONTROLLER_MODE_NONE, "None"},
 };
 
 ConfigItemMultipleValuesPair sVideoFeedValues[] = {
@@ -271,7 +276,7 @@ void LoadSettingsFromStorage() {
 
     uint32_t controllerMode = kDefaultControllerMode;
     if (WUPSStorageAPI_GetU32(nullptr, kStorageKeyControllerMode, &controllerMode) == WUPS_STORAGE_ERROR_SUCCESS) {
-        if (controllerMode <= CONTROLLER_MODE_SEPARATE_PRO) {
+        if (controllerMode <= CONTROLLER_MODE_NONE) {
             sControllerMode = controllerMode;
         }
     }
@@ -325,6 +330,11 @@ void LoadSettingsFromStorage() {
 }
 
 void ToggleControllerMode() {
+    // "None" is a deliberate choice that can only be left from the menu, so
+    // pressing both sticks in a game can't take GamePad 2 back.
+    if (sControllerMode == CONTROLLER_MODE_NONE) {
+        return;
+    }
     if (sControllerMode == CONTROLLER_MODE_MIRRORED) {
         sControllerMode = CONTROLLER_MODE_SEPARATE_PRO;
     } else {
@@ -390,12 +400,16 @@ bool IsSeparateMode() {
     return sControllerMode == CONTROLLER_MODE_SEPARATE_PRO;
 }
 
+bool IsGamePad2InputHandled() {
+    return sControllerMode != CONTROLLER_MODE_NONE;
+}
+
 bool IsSyntheticControllerChannel(WPADChan chan) {
     return chan == static_cast<WPADChan>(sSyntheticControllerChannel);
 }
 
 bool IsSplitWiimoteMode() {
-    return sMotionMode == MOTION_MODE_SPLIT_WIIMOTE;
+    return IsGamePad2InputHandled() && sMotionMode == MOTION_MODE_SPLIT_WIIMOTE;
 }
 
 // The synthetic Wii Remote (Split Wii Remote motion mode) always needs a
@@ -971,7 +985,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     // though (per-request: it should keep working even in Separate
     // controller mode), so fetch DRC1 if either one actually needs it.
     bool needsControlsMerge = IsMirroredMode();
-    bool needsTouchMerge = (sTouchMode == TOUCH_MODE_MIRRORED);
+    bool needsTouchMerge = IsGamePad2InputHandled() && (sTouchMode == TOUCH_MODE_MIRRORED);
     if (!needsControlsMerge && !needsTouchMerge) {
         return readCount;
     }
@@ -1246,7 +1260,7 @@ DECL_FUNCTION(int32_t, VPADControlMotor, VPADChan chan, uint8_t *pattern, uint8_
     int32_t result = real_VPADControlMotor(chan, pattern, length);
 
     // Mirror rumble to DRC1 whenever the primary gamepad is told to rumble.
-    if (sPluginEnabled && chan == VPAD_CHAN_0) {
+    if (sPluginEnabled && IsGamePad2InputHandled() && chan == VPAD_CHAN_0) {
         // If the pattern indicates 'on' (any non-zero byte), send an amplified
         // pattern to make the DRC1 motor feel stronger.
         bool anyOn = false;
@@ -1298,7 +1312,7 @@ WUPS_MUST_REPLACE_FOR_PROCESS(WPADControlMotor,
 
 DECL_FUNCTION(void, VPADStopMotor, VPADChan chan) {
     real_VPADStopMotor(chan);
-    if (sPluginEnabled && chan == VPAD_CHAN_0) {
+    if (sPluginEnabled && IsGamePad2InputHandled() && chan == VPAD_CHAN_0) {
         real_VPADStopMotor(VPAD_CHAN_1);
     }
 }

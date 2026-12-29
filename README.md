@@ -9,7 +9,7 @@ Back in E3 2012, Nintendo announced that two Wii U gamepads can be connected to 
 
 • Turn the plugin on and off
 
-• Switch controller mode between mirrored (acts as the same controller for both Wii U gamepads) and Separate (The second gamepad pretends to be a Wii U pro controller)
+• Switch controller mode between mirrored (acts as the same controller for both Wii U gamepads) and Separate (The second gamepad pretends to be a Wii U pro controller), or None (the plugin ignores the second gamepad's buttons, sticks, touch, motion and rumble, so another plugin can handle them; video still works)
 
 • Switch video source between Gamepad and TV.
 
@@ -22,7 +22,7 @@ Back in E3 2012, Nintendo announced that two Wii U gamepads can be connected to 
 • Touchscreen support
 
 # Controls
-• Press left stick and right stick together to change the controller mode between Seperate and Mirrored.
+• Press left stick and right stick together to change the controller mode between Seperate and Mirrored. This does nothing in None mode, which can only be changed from the plugin menu.
 
 • Press Right D-Pad and Y button to switch video source between Gamepad and TV.
 
