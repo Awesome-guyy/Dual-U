@@ -1,5 +1,6 @@
 #include "../pairing/DrcPairing.hpp"
 #include "DebugLog.hpp"
+#include "LinkMonitor.hpp"
 
 #include <cstdio>
 #include <algorithm>
@@ -84,10 +85,12 @@ constexpr uint32_t kDefaultTouchMode = TOUCH_MODE_MIRRORED;
 constexpr uint32_t kDefaultDrc0VideoRate = DRC1_VIDEO_RATE_FULL;
 constexpr uint32_t kDefaultDrc1VideoRate = DRC1_VIDEO_RATE_FULL;
 constexpr bool kDefaultPerformanceModeEnabled = false;
+constexpr bool kDefaultKeepConnected = true;
 constexpr bool kDefaultDebugLogEnabled = false;
 // Player 1 (WPAD_CHAN_0), matching the plugin's original fixed behavior.
 constexpr uint32_t kDefaultControllerMappingChannel = WPAD_CHAN_0;
 constexpr const char *kStorageKeyEnabled = "dual_drc_enabled";
+constexpr const char *kStorageKeyKeepConnected = "dual_drc_keep_connected";
 constexpr const char *kStorageKeyDebugLog = "dual_drc_debug_log";
 constexpr const char *kStorageKeyControllerMode = "dual_drc_controller_mode";
 constexpr const char *kStorageKeyVideoFeedMode = "dual_drc_video_feed_mode";
@@ -107,6 +110,9 @@ bool sPluginEnabledSetting = kDefaultPluginEnabled;
 // the running application has already set up its video for one GamePad, so
 // switching the console to dual-GamePad mode underneath it is unsafe.
 bool sPluginEnabled = kDefaultPluginEnabled;
+// Stay in two-GamePad mode while the application is in the background, i.e.
+// in the HOME menu and between applications.
+bool sKeepConnected = kDefaultKeepConnected;
 bool sDebugLogEnabled = kDefaultDebugLogEnabled;
 bool sExperimentalPatchEnabled = true;
 bool sPerformanceModeEnabled = kDefaultPerformanceModeEnabled;
@@ -246,6 +252,7 @@ void SaveSettingsToStorage() {
     }
     sSettingsDirty = false;
     WUPSStorageAPI_StoreBool(nullptr, kStorageKeyEnabled, sPluginEnabledSetting);
+    WUPSStorageAPI_StoreBool(nullptr, kStorageKeyKeepConnected, sKeepConnected);
     WUPSStorageAPI_StoreBool(nullptr, kStorageKeyDebugLog, sDebugLogEnabled);
     WUPSStorageAPI_StoreU32(nullptr, kStorageKeyControllerMode, sControllerMode);
     WUPSStorageAPI_StoreU32(nullptr, kStorageKeyVideoFeedMode, sVideoFeedMode);
@@ -266,6 +273,11 @@ void LoadSettingsFromStorage() {
         sPluginEnabledSetting = pluginEnabled;
     }
     sPluginEnabled = sPluginEnabledSetting;
+
+    bool keepConnected = kDefaultKeepConnected;
+    if (WUPSStorageAPI_GetBool(nullptr, kStorageKeyKeepConnected, &keepConnected) == WUPS_STORAGE_ERROR_SUCCESS) {
+        sKeepConnected = keepConnected;
+    }
 
     bool debugLogEnabled = kDefaultDebugLogEnabled;
     if (WUPSStorageAPI_GetBool(nullptr, kStorageKeyDebugLog, &debugLogEnabled) == WUPS_STORAGE_ERROR_SUCCESS) {
@@ -466,8 +478,16 @@ void FillSyntheticWpadInfo(WPADInfo *outInfo) {
 // up, so it hung the whole console.
 void ApplyDualDrcMode(bool enabled) {
     const uint8_t numDrcs = enabled ? 2 : 1;
+    // Setting the count, even to the same value, may interrupt the link.
+    uint8_t current = 0;
+    if (CCRCDCGetMultiDrc(&current) == 0 && current == numDrcs) {
+        DebugLog::write("GamePads allowed: already %u", static_cast<unsigned>(numDrcs));
+        return;
+    }
+    DebugLog::write("GamePads allowed: %u", static_cast<unsigned>(current));
     DebugLog::write("CCRCDCSetMultiDrc(%u)...", static_cast<unsigned>(numDrcs));
     const int32_t result = CCRCDCSetMultiDrc(numDrcs);
+    LinkMonitor::noteGamePadCountSet();
     DebugLog::write("CCRCDCSetMultiDrc(%u) -> %d", static_cast<unsigned>(numDrcs), static_cast<int>(result));
 }
 
@@ -518,6 +538,11 @@ void ControllerMappingChanged(ConfigItemMultipleValues *, uint32_t newValue) {
 
 void PerformanceModeChanged(ConfigItemBoolean *, bool newValue) {
     sPerformanceModeEnabled = newValue;
+    MarkSettingsDirty();
+}
+
+void KeepConnectedChanged(ConfigItemBoolean *, bool newValue) {
+    sKeepConnected = newValue;
     MarkSettingsDirty();
 }
 
@@ -867,6 +892,7 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, const GX2ColorBuffer *colorB
         DecideDrcCopies(!sPerformanceModeEnabled && sDrcBufferIsDoubleSized, copyDrc0, copyDrc1);
     }
     if (isDrc0Target) {
+        LinkMonitor::flush();
         sDrcFrames++;
         sDrc0Copies += copyDrc0;
     }
@@ -918,6 +944,7 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, const GX2ColorBuffer *colorB
             return;
         }
         sGX2CopyToDrc1Calls++;
+        LinkMonitor::noteGamePad2VideoCopy();
 
         const GX2ColorBuffer *drc1Source = colorBuffer;
         if (sVideoFeedMode == VIDEO_FEED_TV && sHasCachedTvColorBuffer) {
@@ -957,7 +984,14 @@ WUPS_MUST_REPLACE_FOR_PROCESS(GX2CopyColorBufferToScanBuffer,
 
 DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t count, VPADReadError *outError) {
     sVPADHookCalls++;
-    int32_t readCount = real_VPADRead(chan, buffers, count, outError);
+    VPADReadError readError = VPAD_READ_SUCCESS;
+    int32_t readCount = real_VPADRead(chan, buffers, count, &readError);
+    if (outError != nullptr) {
+        *outError = readError;
+    }
+    if (sPluginEnabled) {
+        LinkMonitor::onRead(chan, buffers, readCount, readError);
+    }
 
     if (chan == VPAD_CHAN_0) {
         // The game reliably calls VPADRead(chan=0) once per frame, so
@@ -969,6 +1003,11 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         if (sPluginEnabled) {
             CheckControllerModeToggleCombo(buffers, readCount, sControllerModeToggleComboLatched);
             CheckVideoFeedToggleCombo(buffers, readCount, sVideoFeedToggleComboLatched);
+            // Some setting combinations never read GamePad 2; the debug log
+            // still wants to know whether it is connected.
+            if (IsGamePad2InputHandled() && LinkMonitor::needsGamePad2Read()) {
+                FetchDrc1Vpad(nullptr);
+            }
         }
     }
 
@@ -1065,6 +1104,7 @@ bool FetchDrc1Vpad(VPADStatus *outStatus) {
     if (!sDrc1CacheValidThisFrame) {
         sVPADDrc1ReadAttempts++;
         sCachedDrc1ReadCount = real_VPADRead(VPAD_CHAN_1, &sCachedDrc1Status, 1, &sCachedDrc1Error);
+        LinkMonitor::onRead(VPAD_CHAN_1, &sCachedDrc1Status, sCachedDrc1ReadCount, sCachedDrc1Error);
         sLastDrc1ReadCount = sCachedDrc1ReadCount;
         sLastDrc1ReadError = sCachedDrc1Error;
         sDrc1CacheValidThisFrame = true;
@@ -1698,6 +1738,17 @@ WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHandle ro
     }
 
     if (WUPSConfigItemBoolean_AddToCategoryEx(root,
+                                               "dual_drc_keep_connected",
+                                               "Keep GamePad 2 connected in HOME Menu",
+                                               kDefaultKeepConnected,
+                                               sKeepConnected,
+                                               &KeepConnectedChanged,
+                                               "On",
+                                               "Off") != WUPSCONFIG_API_RESULT_SUCCESS) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+
+    if (WUPSConfigItemBoolean_AddToCategoryEx(root,
                                                "dual_drc_debug_log",
                                                "Debug Log (SD:/wiiu/dual_u.log)",
                                                kDefaultDebugLogEnabled,
@@ -1755,7 +1806,7 @@ INITIALIZE_PLUGIN() {
     LoadSettingsFromStorage();
     DebugLog::setEnabled(sDebugLogEnabled);
     DebugLog::beginSession();
-    DebugLog::write("Settings: enabled=%d controller=%u feed=%u motion=%u touch=%u rate0=%u rate1=%u performance=%d",
+    DebugLog::write("Settings: enabled=%d controller=%u feed=%u motion=%u touch=%u rate0=%u rate1=%u performance=%d keepConnected=%d",
                     sPluginEnabled,
                     static_cast<unsigned>(sControllerMode),
                     static_cast<unsigned>(sVideoFeedMode),
@@ -1763,7 +1814,8 @@ INITIALIZE_PLUGIN() {
                     static_cast<unsigned>(sTouchMode),
                     static_cast<unsigned>(sDrc0VideoRate),
                     static_cast<unsigned>(sDrc1VideoRate),
-                    sPerformanceModeEnabled);
+                    sPerformanceModeEnabled,
+                    sKeepConnected);
     WUPSConfigAPIOptionsV1 configOptions = {.name = "Dual U"};
     WUPSConfigAPI_Init(configOptions, ConfigMenuOpenedCallback, ConfigMenuClosedCallback);
 }
@@ -1789,6 +1841,7 @@ ON_APPLICATION_START() {
 
 ON_ACQUIRED_FOREGROUND() {
     DebugLog::write("Foreground acquired");
+    LinkMonitor::flush();
     if (sPluginEnabled) {
         ApplyDualDrcMode(true);
     }
@@ -1801,8 +1854,11 @@ ON_RELEASE_FOREGROUND() {
                     static_cast<unsigned>(sDrcFrames),
                     static_cast<unsigned>(sDrc0Copies),
                     static_cast<unsigned>(sGX2CopyToDrc1Calls));
+    LinkMonitor::writeSummary();
     SaveSettingsToStorage();
-    CCRCDCSetMultiDrc(1);
+    if (!sPluginEnabled || !sKeepConnected) {
+        ApplyDualDrcMode(false);
+    }
 }
 
 ON_APPLICATION_ENDS() {

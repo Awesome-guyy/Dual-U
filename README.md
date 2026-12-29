@@ -53,6 +53,10 @@ The video rate also has these options:
 
 • Minimal (every 60th frame): almost no video cost while keeping the video link up. Worth trying on the second gamepad if "Performance Mode" disconnects it.
 
+Keep GamePad 2 connected in HOME Menu: leaves the second gamepad connected when you press HOME or switch between games. If the HOME Menu misbehaves, turn it off.
+
+With the Debug Log option on, the log also records when either gamepad loses its connection and for how long.
+
 # Known Issues
 • Blocks the Aroma Plugin Menu opening on the home menu but not in games due to memory use.
 # Photos:

@@ -16,6 +16,10 @@ void DebugLog::setEnabled(bool enabled) {
     sEnabled = enabled;
 }
 
+bool DebugLog::isEnabled() {
+    return sEnabled;
+}
+
 void DebugLog::beginSession() {
     if (!sEnabled) {
         return;
