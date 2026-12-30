@@ -25,3 +25,13 @@ jobs:
             DualDRCHomeMenu.wps
             LICENSE
           if-no-files-found: error
+      # EXPERIMENTAL, SD card only. See iosu/README.md.
+      - name: Build experimental IOSU plugin
+        run: docker run --rm -v "$PWD:/project" dual-u-builder sh /project/iosu/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EXPERIMENTAL-IOSU-SD-CARD-ONLY
+          path: |
+            iosu/5dualu.ipx
+            iosu/README.md
+          if-no-files-found: error
