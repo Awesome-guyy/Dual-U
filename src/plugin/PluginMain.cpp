@@ -1,4 +1,5 @@
 #include "../pairing/DrcPairing.hpp"
+#include "CcrTrace.hpp"
 #include "DebugLog.hpp"
 #include "LinkMonitor.hpp"
 
@@ -475,13 +476,22 @@ void ApplyDualDrcMode(bool enabled) {
     const uint8_t numDrcs = enabled ? 2 : 1;
     // Setting the count, even to the same value, may interrupt the link.
     uint8_t current = 0;
-    if (CCRCDCGetMultiDrc(&current) == 0 && current == numDrcs) {
+    int32_t getResult;
+    {
+        CcrTrace::Scope trace;
+        getResult = CCRCDCGetMultiDrc(&current);
+    }
+    if (getResult == 0 && current == numDrcs) {
         DebugLog::write("GamePads allowed: already %u", static_cast<unsigned>(numDrcs));
         return;
     }
     DebugLog::write("GamePads allowed: %u", static_cast<unsigned>(current));
     DebugLog::write("CCRCDCSetMultiDrc(%u)...", static_cast<unsigned>(numDrcs));
-    const int32_t result = CCRCDCSetMultiDrc(numDrcs);
+    int32_t result;
+    {
+        CcrTrace::Scope trace;
+        result = CCRCDCSetMultiDrc(numDrcs);
+    }
     LinkMonitor::noteGamePadCountSet();
     DebugLog::write("CCRCDCSetMultiDrc(%u) -> %d", static_cast<unsigned>(numDrcs), static_cast<int>(result));
 }
