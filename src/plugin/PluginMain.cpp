@@ -1,9 +1,11 @@
 #include "../pairing/DrcPairing.hpp"
+#include "CcrTrace.hpp"
 #include "DebugLog.hpp"
 #include "IosuStatus.hpp"
 #include "LinkMonitor.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <coreinit/time.h>
 #include <coreinit/title.h>
@@ -485,6 +487,33 @@ void ApplyDualDrcMode(bool enabled) {
     const int32_t result = CCRCDCSetMultiDrc(numDrcs);
     LinkMonitor::noteGamePadCountSet();
     DebugLog::write("CCRCDCSetMultiDrc(%u) -> %d", static_cast<unsigned>(numDrcs), static_cast<int>(result));
+}
+
+// EXPERIMENTAL: shows whether the console knows each GamePad's wireless address,
+// also while it is off, and how the request for it looks. Only reads. Only
+// called when the config menu opens, so it can't hang the console while booting.
+void LogGamePadAddresses() {
+    if (!DebugLog::isEnabled()) {
+        return;
+    }
+    CCRCDCMacAddress macs[2] = {};
+    for (uint32_t i = 0; i < 2; i++) {
+        DebugLog::write("GamePad %u address...", static_cast<unsigned>(i + 1));
+        int32_t result;
+        {
+            CcrTrace::Scope trace(macs[i].address);
+            result = CCRCDCGetMacAddress(i == 0 ? CCR_CDC_DESTINATION_DRC0 : CCR_CDC_DESTINATION_DRC1, &macs[i]);
+        }
+        static constexpr uint8_t kNone[6] = {};
+        const bool known = memcmp(macs[i].address, kNone, sizeof(kNone)) != 0;
+        const bool same = i == 1 && memcmp(macs[0].address, macs[1].address, sizeof(kNone)) == 0;
+        DebugLog::write("GamePad %u address -> 0x%X, device=%u, %s%s",
+                        static_cast<unsigned>(i + 1),
+                        static_cast<unsigned>(result),
+                        static_cast<unsigned>(macs[i].device),
+                        known ? "known" : "all zero",
+                        known && same ? ", SAME AS GAMEPAD 1" : "");
+    }
 }
 
 void PluginEnabledChanged(ConfigItemBoolean *, bool newValue) {
@@ -1557,6 +1586,7 @@ WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHandle ro
     DebugLog::write("Config menu opened");
     if (sPluginEnabled) {
         ApplyDualDrcMode(true);
+        LogGamePadAddresses();
     }
 
     if (WUPSConfigItemBoolean_AddToCategoryEx(root,
