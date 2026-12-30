@@ -8,6 +8,7 @@
 // SD card I/O): never call it from anything that runs every frame.
 namespace DebugLog {
 void setEnabled(bool enabled);
+bool isEnabled();
 // Trims an oversized log and marks the start of a new session.
 void beginSession();
 void write(const char *format, ...) __attribute__((format(printf, 1, 2)));

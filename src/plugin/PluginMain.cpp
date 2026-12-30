@@ -1,5 +1,6 @@
 #include "../pairing/DrcPairing.hpp"
 #include "DebugLog.hpp"
+#include "LinkMonitor.hpp"
 
 #include <cstdio>
 #include <algorithm>
@@ -70,7 +71,7 @@ enum Drc1VideoRate : uint32_t {
     DRC1_VIDEO_RATE_FULL = 0,
     DRC1_VIDEO_RATE_HALF = 1,
     DRC1_VIDEO_RATE_THIRD = 2,
-    // Time-based rather than counter-based: see DecideDrcCopies().
+    // Every 2nd frame, or every frame in 30 FPS games: see DecideDrcCopies().
     DRC1_VIDEO_RATE_AUTO = 3,
     DRC1_VIDEO_RATE_MINIMAL = 4,
     DRC1_VIDEO_RATE_LAST = DRC1_VIDEO_RATE_MINIMAL,
@@ -81,13 +82,15 @@ constexpr uint32_t kDefaultControllerMode = CONTROLLER_MODE_SEPARATE_PRO;
 constexpr uint32_t kDefaultVideoFeedMode = VIDEO_FEED_GAMEPAD;
 constexpr uint32_t kDefaultMotionMode = MOTION_MODE_MIRRORED;
 constexpr uint32_t kDefaultTouchMode = TOUCH_MODE_MIRRORED;
-constexpr uint32_t kDefaultDrc0VideoRate = DRC1_VIDEO_RATE_FULL;
-constexpr uint32_t kDefaultDrc1VideoRate = DRC1_VIDEO_RATE_FULL;
+constexpr uint32_t kDefaultDrc0VideoRate = DRC1_VIDEO_RATE_AUTO;
+constexpr uint32_t kDefaultDrc1VideoRate = DRC1_VIDEO_RATE_AUTO;
 constexpr bool kDefaultPerformanceModeEnabled = false;
+constexpr bool kDefaultKeepConnected = true;
 constexpr bool kDefaultDebugLogEnabled = false;
 // Player 1 (WPAD_CHAN_0), matching the plugin's original fixed behavior.
 constexpr uint32_t kDefaultControllerMappingChannel = WPAD_CHAN_0;
 constexpr const char *kStorageKeyEnabled = "dual_drc_enabled";
+constexpr const char *kStorageKeyKeepConnected = "dual_drc_keep_connected";
 constexpr const char *kStorageKeyDebugLog = "dual_drc_debug_log";
 constexpr const char *kStorageKeyControllerMode = "dual_drc_controller_mode";
 constexpr const char *kStorageKeyVideoFeedMode = "dual_drc_video_feed_mode";
@@ -107,6 +110,9 @@ bool sPluginEnabledSetting = kDefaultPluginEnabled;
 // the running application has already set up its video for one GamePad, so
 // switching the console to dual-GamePad mode underneath it is unsafe.
 bool sPluginEnabled = kDefaultPluginEnabled;
+// Stay in two-GamePad mode while the application is in the background, i.e.
+// in the HOME menu and between applications.
+bool sKeepConnected = kDefaultKeepConnected;
 bool sDebugLogEnabled = kDefaultDebugLogEnabled;
 bool sExperimentalPatchEnabled = true;
 bool sPerformanceModeEnabled = kDefaultPerformanceModeEnabled;
@@ -185,12 +191,7 @@ uint32_t sDrcFrames = 0;
 uint32_t sDrc0Copies = 0;
 GX2ColorBuffer sCachedTvColorBuffer = {};
 bool sHasCachedTvColorBuffer = false;
-uint32_t sDrc0VideoFrameCounter = 0;
-uint32_t sDrc1VideoFrameCounter = 0;
-// Only used by DRC1_VIDEO_RATE_AUTO.
-OSTime sLastDrcFrameTime = 0;
-OSTime sLastDrc0CopyTime = 0;
-OSTime sLastDrc1CopyTime = 0;
+uint32_t sDrcVideoFrameCounter = 0;
 uint32_t sVPADHookCalls = 0;
 uint32_t sVPADMergedCalls = 0;
 uint32_t sVPADDrc1ReadAttempts = 0;
@@ -246,6 +247,7 @@ void SaveSettingsToStorage() {
     }
     sSettingsDirty = false;
     WUPSStorageAPI_StoreBool(nullptr, kStorageKeyEnabled, sPluginEnabledSetting);
+    WUPSStorageAPI_StoreBool(nullptr, kStorageKeyKeepConnected, sKeepConnected);
     WUPSStorageAPI_StoreBool(nullptr, kStorageKeyDebugLog, sDebugLogEnabled);
     WUPSStorageAPI_StoreU32(nullptr, kStorageKeyControllerMode, sControllerMode);
     WUPSStorageAPI_StoreU32(nullptr, kStorageKeyVideoFeedMode, sVideoFeedMode);
@@ -266,6 +268,11 @@ void LoadSettingsFromStorage() {
         sPluginEnabledSetting = pluginEnabled;
     }
     sPluginEnabled = sPluginEnabledSetting;
+
+    bool keepConnected = kDefaultKeepConnected;
+    if (WUPSStorageAPI_GetBool(nullptr, kStorageKeyKeepConnected, &keepConnected) == WUPS_STORAGE_ERROR_SUCCESS) {
+        sKeepConnected = keepConnected;
+    }
 
     bool debugLogEnabled = kDefaultDebugLogEnabled;
     if (WUPSStorageAPI_GetBool(nullptr, kStorageKeyDebugLog, &debugLogEnabled) == WUPS_STORAGE_ERROR_SUCCESS) {
@@ -466,8 +473,16 @@ void FillSyntheticWpadInfo(WPADInfo *outInfo) {
 // up, so it hung the whole console.
 void ApplyDualDrcMode(bool enabled) {
     const uint8_t numDrcs = enabled ? 2 : 1;
+    // Setting the count, even to the same value, may interrupt the link.
+    uint8_t current = 0;
+    if (CCRCDCGetMultiDrc(&current) == 0 && current == numDrcs) {
+        DebugLog::write("GamePads allowed: already %u", static_cast<unsigned>(numDrcs));
+        return;
+    }
+    DebugLog::write("GamePads allowed: %u", static_cast<unsigned>(current));
     DebugLog::write("CCRCDCSetMultiDrc(%u)...", static_cast<unsigned>(numDrcs));
     const int32_t result = CCRCDCSetMultiDrc(numDrcs);
+    LinkMonitor::noteGamePadCountSet();
     DebugLog::write("CCRCDCSetMultiDrc(%u) -> %d", static_cast<unsigned>(numDrcs), static_cast<int>(result));
 }
 
@@ -518,6 +533,11 @@ void ControllerMappingChanged(ConfigItemMultipleValues *, uint32_t newValue) {
 
 void PerformanceModeChanged(ConfigItemBoolean *, bool newValue) {
     sPerformanceModeEnabled = newValue;
+    MarkSettingsDirty();
+}
+
+void KeepConnectedChanged(ConfigItemBoolean *, bool newValue) {
+    sKeepConnected = newValue;
     MarkSettingsDirty();
 }
 
@@ -806,47 +826,37 @@ uint32_t GetVideoRateDivisor(uint32_t rate) {
 
 // Decides which GamePads get a fresh image for the current GamePad frame.
 //
-// "Auto": Nintendo stated that with two GamePads connected each one runs at
-// 30 FPS at most, so in a 60 FPS game every other copy is wasted GPU time.
-// Dropping a fixed fraction of frames would needlessly cut 30 FPS games to
-// 15, so go by elapsed time instead: 25ms sits halfway between one and two
-// 60Hz frames, which halves 60 FPS games and leaves 30 FPS games untouched.
-// If both GamePads are due in the same short frame, DRC1 waits for the next
-// one, so the two copies land on alternating frames instead of piling onto
-// one. That can't starve DRC1: next time either DRC0 isn't due, or the frame
-// was long enough that no deferral happens.
+// "Auto": with the console in two-GamePad mode each GamePad runs at 30 FPS at
+// most, connected or not. Sending one GamePad an image on two 60 FPS frames in a
+// row makes the whole game wait: measured on hardware, that ran at about 29 FPS
+// where sending every other frame ran at about 50. So in 60 FPS applications each
+// GamePad gets every other frame, on alternating frames. Applications that ask
+// for two or more vsyncs per frame are at 30 FPS or less, and get every frame.
 //
-// dualVideoActive is false when DRC1 isn't being sent video; DRC0 then has
-// no 30 FPS limit, so Auto doesn't throttle it.
-void DecideDrcCopies(bool dualVideoActive, bool &copyDrc0, bool &copyDrc1) {
-    const bool drc0Auto = (sDrc0VideoRate == DRC1_VIDEO_RATE_AUTO) && dualVideoActive;
-    const bool drc1Auto = (sDrc1VideoRate == DRC1_VIDEO_RATE_AUTO) && dualVideoActive;
+// Don't go by how long frames take instead: once a slow moment made frames
+// longer, copying on each of them kept them long, and it never recovered.
+//
+// dualVideoActive is false when DRC1 isn't being sent video; Auto then doesn't
+// throttle DRC0. While GamePad 2 isn't connected (gamePad2Absent), DRC1 only gets
+// an occasional image, so that it has something recent to show when it connects.
+void DecideDrcCopies(bool dualVideoActive, bool gamePad2Absent, bool &copyDrc0, bool &copyDrc1) {
+    const uint32_t frame = ++sDrcVideoFrameCounter;
+    const bool everyFrame = GX2GetSwapInterval() >= 2;
 
-    copyDrc0 = (++sDrc0VideoFrameCounter % GetVideoRateDivisor(sDrc0VideoRate)) == 0;
-    copyDrc1 = dualVideoActive && (++sDrc1VideoFrameCounter % GetVideoRateDivisor(sDrc1VideoRate)) == 0;
-    if (!drc0Auto && !drc1Auto) {
-        return;
+    if (sDrc0VideoRate == DRC1_VIDEO_RATE_AUTO) {
+        copyDrc0 = !dualVideoActive || everyFrame || frame % 2 == 0;
+    } else {
+        copyDrc0 = frame % GetVideoRateDivisor(sDrc0VideoRate) == 0;
     }
 
-    const OSTime now = OSGetSystemTime();
-    const OSTime minInterval = static_cast<OSTime>(OSMillisecondsToTicks(25));
-    const bool shortFrame = (now - sLastDrcFrameTime) < minInterval;
-    sLastDrcFrameTime = now;
-
-    if (drc0Auto) {
-        copyDrc0 = (now - sLastDrc0CopyTime) >= minInterval;
-    }
-    if (drc1Auto) {
-        copyDrc1 = (now - sLastDrc1CopyTime) >= minInterval;
-        if (copyDrc1 && copyDrc0 && drc0Auto && shortFrame) {
-            copyDrc1 = false;
-        }
-    }
-    if (copyDrc0) {
-        sLastDrc0CopyTime = now;
-    }
-    if (copyDrc1) {
-        sLastDrc1CopyTime = now;
+    if (!dualVideoActive) {
+        copyDrc1 = false;
+    } else if (gamePad2Absent) {
+        copyDrc1 = frame % GetVideoRateDivisor(DRC1_VIDEO_RATE_MINIMAL) == 1;
+    } else if (sDrc1VideoRate == DRC1_VIDEO_RATE_AUTO) {
+        copyDrc1 = everyFrame || frame % 2 == 1;
+    } else {
+        copyDrc1 = frame % GetVideoRateDivisor(sDrc1VideoRate) == 0;
     }
 }
 
@@ -864,9 +874,13 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, const GX2ColorBuffer *colorB
     bool copyDrc0 = true;
     bool copyDrc1 = false;
     if (isDrc0Target && sPluginEnabled && sExperimentalPatchEnabled) {
-        DecideDrcCopies(!sPerformanceModeEnabled && sDrcBufferIsDoubleSized, copyDrc0, copyDrc1);
+        DecideDrcCopies(!sPerformanceModeEnabled && sDrcBufferIsDoubleSized,
+                        LinkMonitor::isGamePad2Absent(),
+                        copyDrc0,
+                        copyDrc1);
     }
     if (isDrc0Target) {
+        LinkMonitor::flush();
         sDrcFrames++;
         sDrc0Copies += copyDrc0;
     }
@@ -918,6 +932,7 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, const GX2ColorBuffer *colorB
             return;
         }
         sGX2CopyToDrc1Calls++;
+        LinkMonitor::noteGamePad2VideoCopy();
 
         const GX2ColorBuffer *drc1Source = colorBuffer;
         if (sVideoFeedMode == VIDEO_FEED_TV && sHasCachedTvColorBuffer) {
@@ -957,7 +972,14 @@ WUPS_MUST_REPLACE_FOR_PROCESS(GX2CopyColorBufferToScanBuffer,
 
 DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t count, VPADReadError *outError) {
     sVPADHookCalls++;
-    int32_t readCount = real_VPADRead(chan, buffers, count, outError);
+    VPADReadError readError = VPAD_READ_SUCCESS;
+    int32_t readCount = real_VPADRead(chan, buffers, count, &readError);
+    if (outError != nullptr) {
+        *outError = readError;
+    }
+    if (sPluginEnabled) {
+        LinkMonitor::onRead(chan, buffers, readCount, readError);
+    }
 
     if (chan == VPAD_CHAN_0) {
         // The game reliably calls VPADRead(chan=0) once per frame, so
@@ -969,6 +991,11 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         if (sPluginEnabled) {
             CheckControllerModeToggleCombo(buffers, readCount, sControllerModeToggleComboLatched);
             CheckVideoFeedToggleCombo(buffers, readCount, sVideoFeedToggleComboLatched);
+            // Some setting combinations never read GamePad 2, but the video
+            // pacing needs to know whether it is connected.
+            if (IsGamePad2InputHandled() && LinkMonitor::needsGamePad2Read()) {
+                FetchDrc1Vpad(nullptr);
+            }
         }
     }
 
@@ -1065,6 +1092,7 @@ bool FetchDrc1Vpad(VPADStatus *outStatus) {
     if (!sDrc1CacheValidThisFrame) {
         sVPADDrc1ReadAttempts++;
         sCachedDrc1ReadCount = real_VPADRead(VPAD_CHAN_1, &sCachedDrc1Status, 1, &sCachedDrc1Error);
+        LinkMonitor::onRead(VPAD_CHAN_1, &sCachedDrc1Status, sCachedDrc1ReadCount, sCachedDrc1Error);
         sLastDrc1ReadCount = sCachedDrc1ReadCount;
         sLastDrc1ReadError = sCachedDrc1Error;
         sDrc1CacheValidThisFrame = true;
@@ -1254,6 +1282,36 @@ DECL_FUNCTION(uint8_t, WPADGetBatteryLevel, WPADChan channel) {
 WUPS_MUST_REPLACE_FOR_PROCESS(WPADGetBatteryLevel,
                               WUPS_LOADER_LIBRARY_PADSCORE,
                               WPADGetBatteryLevel,
+                              WUPS_FP_TARGET_PROCESS_GAME_AND_MENU);
+
+// Writes a setting to a GamePad's own memory. With two GamePads connected,
+// writing the Quick Start ("Caffeine") enable flag stalls for 13 seconds, drops
+// both GamePads and then fails. The Wii U Menu does that about 10 seconds after
+// it starts. Fail right away instead: the caller sees the result it would have
+// got anyway, and nothing is written either way.
+DECL_FUNCTION(int32_t, CCRCDCPerSetUicConfig, CCRCDCDestination dest, CCRCDCUicConfig *config) {
+    constexpr int32_t kErrorSeenOnHardware = static_cast<int32_t>(0xFFE3000D);
+    const uint32_t id = config != nullptr ? config->configId : 0xFF;
+    const bool isQuickStart = id >= CCR_CDC_UIC_CONFIG_ID_CAFFEINE_ENABLE_FLAG &&
+                              id <= CCR_CDC_UIC_CONFIG_ID_CAFFEINE_NOTIFICATION_READ_COUNT;
+    // With GamePad 2 absent the write works. If its state is unknown, assume
+    // that it's there.
+    if (sPluginEnabled && isQuickStart && !LinkMonitor::isGamePad2Absent()) {
+        LinkMonitor::noteCall("CCRCDCPerSetUicConfig BLOCKED", dest, id);
+        return kErrorSeenOnHardware;
+    }
+    LinkMonitor::noteCall("CCRCDCPerSetUicConfig", dest, id);
+    const OSTime start = OSGetSystemTime();
+    const int32_t result = real_CCRCDCPerSetUicConfig(dest, config);
+    LinkMonitor::noteReturn("CCRCDCPerSetUicConfig",
+                            static_cast<uint32_t>(result),
+                            static_cast<uint32_t>(OSTicksToMilliseconds(OSGetSystemTime() - start)));
+    return result;
+}
+
+WUPS_MUST_REPLACE_FOR_PROCESS(CCRCDCPerSetUicConfig,
+                              WUPS_LOADER_LIBRARY_NSYSCCR,
+                              CCRCDCPerSetUicConfig,
                               WUPS_FP_TARGET_PROCESS_GAME_AND_MENU);
 
 DECL_FUNCTION(int32_t, VPADControlMotor, VPADChan chan, uint8_t *pattern, uint8_t length) {
@@ -1698,6 +1756,17 @@ WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHandle ro
     }
 
     if (WUPSConfigItemBoolean_AddToCategoryEx(root,
+                                               "dual_drc_keep_connected",
+                                               "Keep GamePad 2 connected in HOME Menu",
+                                               kDefaultKeepConnected,
+                                               sKeepConnected,
+                                               &KeepConnectedChanged,
+                                               "On",
+                                               "Off") != WUPSCONFIG_API_RESULT_SUCCESS) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+
+    if (WUPSConfigItemBoolean_AddToCategoryEx(root,
                                                "dual_drc_debug_log",
                                                "Debug Log (SD:/wiiu/dual_u.log)",
                                                kDefaultDebugLogEnabled,
@@ -1755,7 +1824,7 @@ INITIALIZE_PLUGIN() {
     LoadSettingsFromStorage();
     DebugLog::setEnabled(sDebugLogEnabled);
     DebugLog::beginSession();
-    DebugLog::write("Settings: enabled=%d controller=%u feed=%u motion=%u touch=%u rate0=%u rate1=%u performance=%d",
+    DebugLog::write("Settings: enabled=%d controller=%u feed=%u motion=%u touch=%u rate0=%u rate1=%u performance=%d keepConnected=%d",
                     sPluginEnabled,
                     static_cast<unsigned>(sControllerMode),
                     static_cast<unsigned>(sVideoFeedMode),
@@ -1763,7 +1832,8 @@ INITIALIZE_PLUGIN() {
                     static_cast<unsigned>(sTouchMode),
                     static_cast<unsigned>(sDrc0VideoRate),
                     static_cast<unsigned>(sDrc1VideoRate),
-                    sPerformanceModeEnabled);
+                    sPerformanceModeEnabled,
+                    sKeepConnected);
     WUPSConfigAPIOptionsV1 configOptions = {.name = "Dual U"};
     WUPSConfigAPI_Init(configOptions, ConfigMenuOpenedCallback, ConfigMenuClosedCallback);
 }
@@ -1789,6 +1859,7 @@ ON_APPLICATION_START() {
 
 ON_ACQUIRED_FOREGROUND() {
     DebugLog::write("Foreground acquired");
+    LinkMonitor::flush();
     if (sPluginEnabled) {
         ApplyDualDrcMode(true);
     }
@@ -1797,12 +1868,16 @@ ON_ACQUIRED_FOREGROUND() {
 ON_RELEASE_FOREGROUND() {
     // Foreground-only memory (MEM1), where the TV buffer may live, is lost.
     sHasCachedTvColorBuffer = false;
-    DebugLog::write("Foreground released: %u GamePad frames, copied %u to first, %u to second",
+    DebugLog::write("Foreground released: %u GamePad frames, copied %u to first, %u to second, swap interval %u",
                     static_cast<unsigned>(sDrcFrames),
                     static_cast<unsigned>(sDrc0Copies),
-                    static_cast<unsigned>(sGX2CopyToDrc1Calls));
+                    static_cast<unsigned>(sGX2CopyToDrc1Calls),
+                    static_cast<unsigned>(GX2GetSwapInterval()));
+    LinkMonitor::writeSummary(IsGamePad2InputHandled());
     SaveSettingsToStorage();
-    CCRCDCSetMultiDrc(1);
+    if (!sPluginEnabled || !sKeepConnected) {
+        ApplyDualDrcMode(false);
+    }
 }
 
 ON_APPLICATION_ENDS() {

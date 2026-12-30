@@ -49,11 +49,19 @@ Gamepad Video rate selection in the config menu allows you to set the FPS of the
 
 The video rate also has these options:
 
-• Auto (30 FPS max): Nintendo stated that each gamepad runs at up to 30 FPS when two are connected, so this skips the extra copies in 60 FPS games and leaves 30 FPS games alone. When both gamepads are set to Auto, their copies are spread over alternating frames. Set both to Auto for the biggest benefit.
+• Auto (30 FPS max): while the console allows two gamepads, each one runs at up to 30 FPS, even if only one is connected. Sending more than that slows the whole game down, so Auto sends every other frame in 60 FPS games and every frame in games that ask the console for 30 FPS. When both gamepads are set to Auto, their copies are spread over alternating frames. This is the default for both. For a 60 FPS gamepad with a single gamepad, disable the plugin.
 
 • Minimal (every 60th frame): almost no video cost while keeping the video link up. Worth trying on the second gamepad if "Performance Mode" disconnects it.
 
+Keep GamePad 2 connected in HOME Menu: leaves the second gamepad connected when you press HOME or switch between games. If the HOME Menu misbehaves, turn it off.
+
+With the Debug Log option on, the log also records when either gamepad loses its connection and for how long. The second gamepad is only checked in Mirrored or Seperate mode, not in None.
+
 # Known Issues
+• The Quick Start Menu setting can't be changed while two gamepads are connected. The console itself fails to do it and disconnects both gamepads for about 13 seconds, so this plugin blocks the attempt. To change the setting, disable this plugin and restart the console first.
+
+• The second gamepad shows a black screen while the HOME Menu is open.
+
 • Blocks the Aroma Plugin Menu opening on the home menu but not in games due to memory use.
 # Photos:
 
