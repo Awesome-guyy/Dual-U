@@ -9,9 +9,11 @@
 #include <wups.h>
 
 namespace {
-constexpr uint32_t kMaxMessages = 8;
-constexpr uint32_t kMaxVecs = 4;
-constexpr uint32_t kMaxBytes = 16;
+constexpr uint32_t kMaxMessages = 4;
+constexpr uint32_t kMaxVecs = 2;
+// The messages seen so far are 296 bytes.
+constexpr uint32_t kMaxBytes = 320;
+constexpr uint32_t kRowBytes = 16;
 
 struct Buffer {
     uint32_t len;
@@ -70,10 +72,25 @@ void after(Message *message, uint32_t index, const void *data, uint32_t len) {
     }
 }
 
-void hex(char (&out)[kMaxBytes * 2 + 1], const uint8_t *bytes, uint32_t len) {
-    out[0] = '\0';
-    for (uint32_t i = 0; i < std::min(len, kMaxBytes); i++) {
-        snprintf(out + i * 2, 3, "%02X", bytes[i]);
+// Writes the rows that aren't all zero.
+void writeRows(const char *label, const uint8_t *bytes, uint32_t len) {
+    len = std::min(len, kMaxBytes);
+    bool any = false;
+    for (uint32_t row = 0; row < len; row += kRowBytes) {
+        const uint32_t rowLen = std::min(kRowBytes, len - row);
+        char hex[kRowBytes * 2 + 1] = {};
+        bool nonZero = false;
+        for (uint32_t i = 0; i < rowLen; i++) {
+            snprintf(hex + i * 2, 3, "%02X", bytes[row + i]);
+            nonZero |= bytes[row + i] != 0;
+        }
+        if (nonZero) {
+            DebugLog::write("TRACE     %s +0x%03X: %s", label, static_cast<unsigned>(row), hex);
+            any = true;
+        }
+    }
+    if (!any) {
+        DebugLog::write("TRACE     %s: all zero", label);
     }
 }
 } // namespace
@@ -100,17 +117,15 @@ CcrTrace::Scope::~Scope() {
                         message.finished ? "" : " (async)");
         for (uint32_t j = 0; j < std::min(message.numIn + message.numOut, kMaxVecs); j++) {
             const Buffer &buffer = message.buffers[j];
-            char first[kMaxBytes * 2 + 1];
-            char last[kMaxBytes * 2 + 1];
-            hex(first, buffer.before, buffer.len);
-            hex(last, buffer.after, buffer.len);
-            DebugLog::write("TRACE   %s %u: len=%u%s before=%s after=%s",
+            DebugLog::write("TRACE   %s %u: len=%u%s",
                             j < message.numIn ? "in" : "out",
                             static_cast<unsigned>(j),
                             static_cast<unsigned>(buffer.len),
-                            buffer.present ? "" : " (null)",
-                            first,
-                            message.finished ? last : "?");
+                            buffer.present ? "" : " (null)");
+            writeRows("before", buffer.before, buffer.len);
+            if (message.finished) {
+                writeRows("after ", buffer.after, buffer.len);
+            }
         }
     }
     sCount = 0;
