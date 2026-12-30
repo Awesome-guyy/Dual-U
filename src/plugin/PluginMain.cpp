@@ -488,17 +488,19 @@ void ApplyDualDrcMode(bool enabled) {
     DebugLog::write("CCRCDCSetMultiDrc(%u) -> %d", static_cast<unsigned>(numDrcs), static_cast<int>(result));
 }
 
-// EXPERIMENTAL: checks what the IOSU wake test found while booting against the
-// GamePads' real addresses, which the console only tells while they're connected.
-void LogIosuWakeTest() {
+// EXPERIMENTAL: the console only tells GamePad 2's address while it's connected,
+// so pass it on to the IOSU wake test when the config menu opens.
+void SaveGamePad2AddressForWakeTest() {
     if (!DebugLog::isEnabled()) {
         return;
     }
-    CCRCDCMacAddress macs[2] = {};
-    const int32_t result1 = CCRCDCGetMacAddress(CCR_CDC_DESTINATION_DRC0, &macs[0]);
-    const int32_t result2 = CCRCDCGetMacAddress(CCR_CDC_DESTINATION_DRC1, &macs[1]);
-    DebugLog::write("GamePad addresses: 1 %s, 2 %s", result1 == 0 ? "known" : "unknown", result2 == 0 ? "known" : "unknown");
-    IosuStatus::log(result1 == 0 ? macs[0].address : nullptr, result2 == 0 ? macs[1].address : nullptr);
+    CCRCDCMacAddress mac = {};
+    const int32_t result = CCRCDCGetMacAddress(CCR_CDC_DESTINATION_DRC1, &mac);
+    if (result != 0) {
+        DebugLog::write("IOSU wake test: GamePad 2's address: not connected (0x%X)", static_cast<unsigned>(result));
+        return;
+    }
+    IosuStatus::saveGamePad2Address(mac.address);
 }
 
 void PluginEnabledChanged(ConfigItemBoolean *, bool newValue) {
@@ -1571,7 +1573,7 @@ WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHandle ro
     DebugLog::write("Config menu opened");
     if (sPluginEnabled) {
         ApplyDualDrcMode(true);
-        LogIosuWakeTest();
+        SaveGamePad2AddressForWakeTest();
     }
 
     if (WUPSConfigItemBoolean_AddToCategoryEx(root,

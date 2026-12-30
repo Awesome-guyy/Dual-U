@@ -24,7 +24,6 @@
 
 // The console's GamePad chip. 2 and 3 are the first and second GamePad.
 #define DESTINATION_DRH    1
-#define DEVICE_GAMEPAD_2   3
 
 #define REQUEST_SET_MULTI_DRC 0xD3
 #define REQUEST_GET_MULTI_DRC 0xD4
@@ -45,8 +44,6 @@ static u8 thread_stack[STACK_SIZE] __attribute__((aligned(0x20)));
 
 #ifdef WAKE_GAMEPADS
 #define REQUEST_WOWL_WAKE_DRC 0xD1
-#define REQUEST_GET_STATION_ID 0xD5
-#define REQUEST_GET_NETWORK_FILTER 0x68
 // CCRCDCWowlWakeDrcArg: 6 undocumented bytes, assumed to be the wireless address
 // of the GamePad, then the state to wake up in.
 #define ADDRESS_SIZE    6
@@ -55,7 +52,7 @@ static u8 thread_stack[STACK_SIZE] __attribute__((aligned(0x20)));
 
 #define STATUS_DEVICE   "/dev/dualu"
 #define STATUS_REQUEST  1
-#define STATUS_MAGIC    0x44555732 // "DUW2"
+#define STATUS_MAGIC    0x44555733 // "DUW3"
 
 enum {
     STAGE_WAITING_FOR_DRIVER = 1,
@@ -63,14 +60,10 @@ enum {
     STAGE_WAKE_SENT = 3, // stays here if the wake request never returns
     STAGE_DONE = 4,
     STAGE_GAVE_UP = 5,
-    STAGE_READING_STATION_ID = 6,
-    STAGE_READING_FILTER = 7,
-    STAGE_NO_ADDRESS = 8, // wake not sent
+    STAGE_NO_ADDRESS = 6, // wake not sent
 };
 
 // Keep in sync with src/plugin/IosuStatus.cpp.
-#define STATION_SIZE 16
-#define FILTER_SIZE  272
 static volatile struct {
     u32 magic;
     u32 stage;
@@ -81,11 +74,22 @@ static volatile struct {
     s32 count_before_wake;
     s32 wake_result;
     s32 count_after;
-    s32 station_result;
-    s32 filter_result;
-    u8 station[STATION_SIZE];
-    u8 filter[FILTER_SIZE];
-} status = {STATUS_MAGIC, STAGE_WAITING_FOR_DRIVER, 0, 0, 0, 1, 0, 0, 0, 0, 0, {0}, {0}};
+    s32 wake_ticks; // how long the wake request took, in TICK_MS
+} status = {STATUS_MAGIC, STAGE_WAITING_FOR_DRIVER, 0, 0, 0, 1, 0, 0, 0, 0};
+
+// The Dual U plugin writes the second GamePad's address into this slot of the
+// 5dualwk.ipx file on the SD card, since the console only tells the address
+// while that GamePad is connected. Takes effect the next time the console boots.
+// Volatile, so that the compiler doesn't assume that it is always zero.
+static const volatile struct {
+    char marker[16];
+    u8 address[ADDRESS_SIZE];
+    u8 padding[10];
+} address_slot __attribute__((aligned(32))) = {
+    {'D', 'U', 'A', 'L', '-', 'U', ' ', 'P', 'A', 'D', '2', ' ', 'S', 'L', 'O', 'T'}, {0}, {0}};
+
+#define TICK_MS 50
+static u8 tick_stack[STACK_SIZE] __attribute__((aligned(0x20)));
 
 static u8 status_stack[STACK_SIZE] __attribute__((aligned(0x20)));
 static u32 status_queue[8];
@@ -165,41 +169,30 @@ static void allow_two_gamepads(u8 *message, iovec_s *vec)
 #endif
 
 #ifdef WAKE_GAMEPADS
-// Sends a request that only reads, to the GamePad chip, and keeps the reply.
-static int read_info(int fd, u8 *message, iovec_s *vec, u32 request, u8 argument, volatile u8 *reply, u32 size)
-{
-    prepare(message, argument);
-    memset(vec, 0, 2 * sizeof(*vec));
-    vec[0].ptr = message;
-    vec[0].len = MESSAGE_SIZE;
-    vec[1].ptr = message;
-    vec[1].len = MESSAGE_SIZE;
-    int ret = iosIoctlv(fd, request, 1, 1, vec);
-    if (ret >= 0) {
-        for (u32 i = 0; i < size; i++) {
-            reply[i] = message[OFFSET_PAYLOAD + i];
-        }
-    }
-    return ret;
-}
-
-// Finds the address in the station ID reply: either after the device number,
-// like in the reply to CCRCDCGetMacAddress, or right at the start.
 static bool find_address(u8 *address)
 {
-    if (status.station_result < 0) {
-        return false;
-    }
-    int start = status.station[0] == DEVICE_GAMEPAD_2 ? 1 : 0;
     u8 any = 0;
     u8 all = 0xFF;
     for (int i = 0; i < ADDRESS_SIZE; i++) {
-        address[i] = status.station[start + i];
+        address[i] = address_slot.address[i];
         any |= address[i];
         all &= address[i];
     }
     // Bit 0 of the first byte marks group addresses, which no GamePad has.
     return any != 0 && all != 0xFF && !(address[0] & 1);
+}
+
+// Shows whether the wake request returns at once or waits for the GamePad.
+static u32 tick_thread(void *arg)
+{
+    (void) arg;
+    while (status.stage <= STAGE_WAKE_SENT) {
+        msleep(TICK_MS);
+        if (status.stage == STAGE_WAKE_SENT) {
+            status.wake_ticks++;
+        }
+    }
+    return 0;
 }
 
 static void wake_gamepads(u8 *message, iovec_s *vec)
@@ -238,12 +231,6 @@ static void wake_gamepads(u8 *message, iovec_s *vec)
         count = get_count(fd, message, vec);
     }
     status.count_before_wake = count;
-
-    status.stage = STAGE_READING_STATION_ID;
-    status.station_result = read_info(fd, message, vec, REQUEST_GET_STATION_ID, DEVICE_GAMEPAD_2, status.station, STATION_SIZE);
-    // Not used here, but shows whether the address could come from there instead.
-    status.stage = STAGE_READING_FILTER;
-    status.filter_result = read_info(fd, message, vec, REQUEST_GET_NETWORK_FILTER, 0, status.filter, FILTER_SIZE);
 
     u8 address[ADDRESS_SIZE];
     if (count != GAMEPADS) {
@@ -361,6 +348,10 @@ void mcp_main()
     }
 
 #ifdef WAKE_GAMEPADS
+    thread = iosCreateThread(tick_thread, NULL, (u32 *) (tick_stack + STACK_SIZE), STACK_SIZE, 0x78, 1);
+    if (thread >= 0) {
+        iosStartThread(thread);
+    }
     thread = iosCreateThread(status_thread, NULL, (u32 *) (status_stack + STACK_SIZE), STACK_SIZE, 0x78, 1);
     if (thread >= 0) {
         iosStartThread(thread);
