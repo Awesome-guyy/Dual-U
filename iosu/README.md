@@ -23,7 +23,7 @@ You need ISFShax and Stroopwafel, set up to load plugins from the SD card (**Pat
 To check that it worked, turn on Debug Log in the Dual U plugin. After an unplugged start, the first `GamePads allowed` line in `sd:/wiiu/dual_u.log` should say `already 2` instead of `1`.
 
 ## Wake test (5dualwk.ipx)
-**Not tested on a console, and riskier.** It does the same, and then sends the wake command (`CCRCDCWowlWakeDrc`) once per start to try to turn the GamePads on. When an Aroma plugin sent that command, it never returned and the console froze.
+**Not tested on a console, and riskier.** It does the same, and then asks the console's GamePad chip for the second GamePad's address and sends the wake command (`CCRCDCWowlWakeDrc`) to it, once per start. If it finds no address, it doesn't send the command. When an Aroma plugin sent that command, it never returned and the console froze.
 
 **Use it instead of `5dualu.ipx`, never both.** With Debug Log on, the Dual U build from this branch writes `IOSU wake test` lines that show what the command returned.
 

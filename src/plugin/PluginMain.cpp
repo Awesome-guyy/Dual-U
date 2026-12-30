@@ -1,5 +1,4 @@
 #include "../pairing/DrcPairing.hpp"
-#include "CcrTrace.hpp"
 #include "DebugLog.hpp"
 #include "IosuStatus.hpp"
 #include "LinkMonitor.hpp"
@@ -489,31 +488,17 @@ void ApplyDualDrcMode(bool enabled) {
     DebugLog::write("CCRCDCSetMultiDrc(%u) -> %d", static_cast<unsigned>(numDrcs), static_cast<int>(result));
 }
 
-// EXPERIMENTAL: shows whether the console knows each GamePad's wireless address,
-// also while it is off, and how the request for it looks. Only reads. Only
-// called when the config menu opens, so it can't hang the console while booting.
-void LogGamePadAddresses() {
+// EXPERIMENTAL: checks what the IOSU wake test found while booting against the
+// GamePads' real addresses, which the console only tells while they're connected.
+void LogIosuWakeTest() {
     if (!DebugLog::isEnabled()) {
         return;
     }
     CCRCDCMacAddress macs[2] = {};
-    for (uint32_t i = 0; i < 2; i++) {
-        DebugLog::write("GamePad %u address...", static_cast<unsigned>(i + 1));
-        int32_t result;
-        {
-            CcrTrace::Scope trace(macs[i].address);
-            result = CCRCDCGetMacAddress(i == 0 ? CCR_CDC_DESTINATION_DRC0 : CCR_CDC_DESTINATION_DRC1, &macs[i]);
-        }
-        static constexpr uint8_t kNone[6] = {};
-        const bool known = memcmp(macs[i].address, kNone, sizeof(kNone)) != 0;
-        const bool same = i == 1 && memcmp(macs[0].address, macs[1].address, sizeof(kNone)) == 0;
-        DebugLog::write("GamePad %u address -> 0x%X, device=%u, %s%s",
-                        static_cast<unsigned>(i + 1),
-                        static_cast<unsigned>(result),
-                        static_cast<unsigned>(macs[i].device),
-                        known ? "known" : "all zero",
-                        known && same ? ", SAME AS GAMEPAD 1" : "");
-    }
+    const int32_t result1 = CCRCDCGetMacAddress(CCR_CDC_DESTINATION_DRC0, &macs[0]);
+    const int32_t result2 = CCRCDCGetMacAddress(CCR_CDC_DESTINATION_DRC1, &macs[1]);
+    DebugLog::write("GamePad addresses: 1 %s, 2 %s", result1 == 0 ? "known" : "unknown", result2 == 0 ? "known" : "unknown");
+    IosuStatus::log(result1 == 0 ? macs[0].address : nullptr, result2 == 0 ? macs[1].address : nullptr);
 }
 
 void PluginEnabledChanged(ConfigItemBoolean *, bool newValue) {
@@ -1586,7 +1571,7 @@ WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHandle ro
     DebugLog::write("Config menu opened");
     if (sPluginEnabled) {
         ApplyDualDrcMode(true);
-        LogGamePadAddresses();
+        LogIosuWakeTest();
     }
 
     if (WUPSConfigItemBoolean_AddToCategoryEx(root,
