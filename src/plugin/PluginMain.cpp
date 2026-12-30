@@ -1,5 +1,6 @@
 #include "../pairing/DrcPairing.hpp"
 #include "DebugLog.hpp"
+#include "IosuStatus.hpp"
 #include "LinkMonitor.hpp"
 
 #include <cstdio>
@@ -1855,6 +1856,7 @@ ON_APPLICATION_START() {
     if (sPluginEnabled || wasEnabled) {
         ApplyDualDrcMode(sPluginEnabled);
     }
+    IosuStatus::log();
 }
 
 ON_ACQUIRED_FOREGROUND() {
@@ -1873,6 +1875,7 @@ ON_RELEASE_FOREGROUND() {
                     static_cast<unsigned>(sDrc0Copies),
                     static_cast<unsigned>(sGX2CopyToDrc1Calls),
                     static_cast<unsigned>(GX2GetSwapInterval()));
+    IosuStatus::log();
     LinkMonitor::writeSummary(IsGamePad2InputHandled());
     SaveSettingsToStorage();
     if (!sPluginEnabled || !sKeepConnected) {

@@ -35,3 +35,10 @@ jobs:
             iosu/5dualu.ipx
             iosu/README.md
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EXPERIMENTAL-WAKE-TEST-SD-CARD-ONLY
+          path: |
+            iosu/wake-test/5dualwk.ipx
+            iosu/README.md
+          if-no-files-found: error

@@ -9,7 +9,7 @@ Have a NAND backup (SLC, SLCCMPT, MLC, OTP and SEEPROM) before trying any of thi
 Allow two GamePads early in boot, before Aroma loads, so that the second GamePad can connect sooner. This is meant to work alongside the Dual U Aroma plugin, not to replace it.
 
 ## Status
-**Not tested on a console yet.** `5dualu.ipx` waits for the console's GamePad driver to start, then sends the same message as the system function `CCRCDCSetMultiDrc(2)`. It checks for about 3 seconds that the setting was kept, and then stops. It gives up after 30 seconds if the driver doesn't answer. It patches nothing and writes to no storage.
+`5dualu.ipx` has worked on one console. It waits for the console's GamePad driver to start, then sends the same message as the system function `CCRCDCSetMultiDrc(2)`. It checks for about 3 seconds that the setting was kept, and then stops. It gives up after 30 seconds if the driver doesn't answer. It patches nothing and writes to no storage.
 
 It does **not** turn the second GamePad on. Use its POWER button.
 
@@ -22,8 +22,13 @@ You need ISFShax and Stroopwafel, set up to load plugins from the SD card (**Pat
 
 To check that it worked, turn on Debug Log in the Dual U plugin. After an unplugged start, the first `GamePads allowed` line in `sd:/wiiu/dual_u.log` should say `already 2` instead of `1`.
 
+## Wake test (5dualwk.ipx)
+**Not tested on a console, and riskier.** It does the same, and then sends the wake command (`CCRCDCWowlWakeDrc`) once per start to try to turn the GamePads on. When an Aroma plugin sent that command, it never returned and the console froze.
+
+**Use it instead of `5dualu.ipx`, never both.** With Debug Log on, the Dual U build from this branch writes `IOSU wake test` lines that show what the command returned.
+
 ## Removing
-Turn the console off, put the SD card in a PC and delete `sd:/wiiu/ios_plugins/5dualu.ipx`. This also fixes a console that doesn't start because of it.
+Turn the console off, put the SD card in a PC and delete `5dualu.ipx` or `5dualwk.ipx` from `sd:/wiiu/ios_plugins`. This also fixes a console that doesn't start because of it.
 
 If you turn the Dual U plugin off, it sets the console back to one GamePad when an application closes.
 
